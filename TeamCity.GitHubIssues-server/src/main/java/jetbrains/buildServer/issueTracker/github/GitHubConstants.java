@@ -2,7 +2,11 @@
 
 package jetbrains.buildServer.issueTracker.github;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.regex.Pattern;
+import jetbrains.buildServer.serverSide.oauth.github.GHEOAuthProvider;
+import jetbrains.buildServer.serverSide.oauth.github.GitHubOAuthProvider;
 
 /**
  * Created with IntelliJ IDEA.
@@ -24,4 +28,6 @@ public interface GitHubConstants {
   String AUTH_ACCESSTOKEN = "accesstoken";
 
   Pattern OWNER_AND_REPO_PATTERN = Pattern.compile("/?([^/]+)/([^/]+)/?$");
+
+  List<String> ALLOWED_OAUTH_CONNECTION_TYPES = Arrays.asList(GitHubOAuthProvider.TYPE, GHEOAuthProvider.TYPE);
 }

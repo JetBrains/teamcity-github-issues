@@ -8,6 +8,8 @@ import jetbrains.buildServer.serverSide.InvalidProperty;
 import jetbrains.buildServer.serverSide.PropertiesProcessor;
 import jetbrains.buildServer.serverSide.SProject;
 import jetbrains.buildServer.serverSide.oauth.*;
+import jetbrains.buildServer.serverSide.oauth.hostValidation.HostValidationException;
+import jetbrains.buildServer.serverSide.oauth.hostValidation.HostValidatorBase;
 import jetbrains.buildServer.users.SUser;
 import jetbrains.buildServer.users.UserModel;
 import jetbrains.buildServer.util.StringUtil;
@@ -45,15 +47,20 @@ public class GitHubIssueProvider extends AbstractPatternBasedIssueProvider {
   @NotNull
   private final SProject myProject;
 
+  @NotNull
+  private final OAuthConnectionsManager myConnectionsManager;
+
   public GitHubIssueProvider(@NotNull final IssueProviderType type,
                              @NotNull final IssueFetcher fetcher,
                              @NotNull final OAuthTokensStorage storage,
                              @NotNull final UserModel userModel,
-                             @NotNull SProject project) {
+                             @NotNull SProject project,
+                             @NotNull final OAuthConnectionsManager connectionsManager) {
     super(type.getType(), fetcher);
     myStorage = storage;
     myUserModel = userModel;
     myProject = project;
+    myConnectionsManager = connectionsManager;
   }
 
   @NotNull
@@ -167,6 +174,12 @@ public class GitHubIssueProvider extends AbstractPatternBasedIssueProvider {
           if (tokenUser != null) {
             final String providerId = m.group(2);
             final String oauthUserId = m.group(3);
+            try {
+              HostValidatorBase.verifyUrlCorrespondsToConnection(myConnectionsManager.findConnectionById(myProject, providerId), ALLOWED_OAUTH_CONNECTION_TYPES, myFetchHost);
+            } catch (HostValidationException e) {
+              LOG.warn("The OAuth token of the GitHub issue tracker in the project " + myProject.getExternalId() + " is not used for " + myFetchHost + ": " + e.getMessage());
+              return;
+            }
             final Set<OAuthToken> tokens = myStorage.getUserTokens(providerId, tokenUser, myProject, false);
             OAuthToken result = null;
             for (OAuthToken t: tokens) {

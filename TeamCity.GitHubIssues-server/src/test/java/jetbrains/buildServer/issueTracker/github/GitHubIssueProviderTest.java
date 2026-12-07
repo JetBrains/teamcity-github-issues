@@ -2,12 +2,20 @@
 
 package jetbrains.buildServer.issueTracker.github;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.*;
 import jetbrains.buildServer.BaseTestCase;
 import jetbrains.buildServer.serverSide.SProject;
+import jetbrains.buildServer.serverSide.oauth.OAuthConnectionDescriptor;
+import jetbrains.buildServer.serverSide.oauth.OAuthConnectionsManager;
+import jetbrains.buildServer.serverSide.oauth.OAuthToken;
 import jetbrains.buildServer.serverSide.oauth.OAuthTokensStorage;
+import jetbrains.buildServer.serverSide.oauth.github.GHEOAuthProvider;
+import jetbrains.buildServer.serverSide.oauth.hostValidation.HostValidationResult;
+import jetbrains.buildServer.serverSide.oauth.hostValidation.HostValidatorBase;
+import jetbrains.buildServer.users.SUser;
 import jetbrains.buildServer.users.UserModel;
 import jetbrains.buildServer.util.TestFor;
 import jetbrains.buildServer.web.openapi.PluginDescriptor;
@@ -27,7 +35,15 @@ import org.testng.annotations.Test;
  */
 public class GitHubIssueProviderTest extends BaseTestCase {
 
+  private static final String CONNECTION_ID = "PROJECT_EXT_2";
+  private static final String TOKEN_REFERENCE = "oauth:1:" + CONNECTION_ID + ":victim";
+
   private Mockery m;
+
+  private OAuthTokensStorage myStorage;
+  private UserModel myUserModel;
+  private OAuthConnectionsManager myConnectionsManager;
+  private SProject myProject;
 
   private PluginDescriptor myDescriptor;
   private GitHubIssueProviderType myType;
@@ -53,14 +69,16 @@ public class GitHubIssueProviderTest extends BaseTestCase {
     m.checking(new Expectations() {{
       allowing(fetcher);
     }});
-    final OAuthTokensStorage storage = m.mock(OAuthTokensStorage.class);
-    final UserModel model = m.mock(UserModel.class);
+    myStorage = m.mock(OAuthTokensStorage.class);
+    myUserModel = m.mock(UserModel.class);
+    myConnectionsManager = m.mock(OAuthConnectionsManager.class);
+    myProject = m.mock(SProject.class);
     m.checking(new Expectations() {{
-      allowing(storage);
-      allowing(model);
+      allowing(myProject).getExternalId();
+      will(returnValue("Project"));
     }});
-    final GitHubIssueProviderFactory factory = new GitHubIssueProviderFactory(myType, fetcher, storage, model);
-    myProvider = (GitHubIssueProvider) factory.createProvider(m.mock(SProject.class));
+    final GitHubIssueProviderFactory factory = new GitHubIssueProviderFactory(myType, fetcher, myStorage, myUserModel, myConnectionsManager);
+    myProvider = (GitHubIssueProvider) factory.createProvider(myProject);
   }
 
   @Test
@@ -115,6 +133,69 @@ public class GitHubIssueProviderTest extends BaseTestCase {
       //calculating should be interrupted by extractId method
       fail("issue id calculating was not interrupted by extractId method");
     }
+  }
+
+  @Test
+  @TestFor(issues = "TW-104521")
+  public void testOAuthToken_UsedForHostOfConnection() throws Exception {
+    final SUser tokenOwner = m.mock(SUser.class);
+    final OAuthConnectionDescriptor connection = mockEnterpriseConnection("ghe.example.com");
+    m.checking(new Expectations() {{
+      oneOf(myConnectionsManager).findConnectionById(myProject, CONNECTION_ID);
+      will(returnValue(connection));
+      oneOf(myUserModel).findUserById(1L);
+      will(returnValue(tokenOwner));
+      oneOf(myStorage).getUserTokens(CONNECTION_ID, tokenOwner, myProject, false);
+      will(returnValue(Collections.singleton(new OAuthToken("token_value", "scope", "victim", 123, 1))));
+    }});
+
+    myProvider.setProperties(getOAuthProperties("https://ghe.example.com/owner/repo"));
+
+    assertEquals("token_value", myProvider.getProperties().get(GitHubConstants.PARAM_ACCESS_TOKEN));
+  }
+
+  @Test
+  @TestFor(issues = "TW-104521")
+  public void testOAuthToken_NotUsedForForeignHost() throws Exception {
+    final SUser tokenOwner = m.mock(SUser.class);
+    final OAuthConnectionDescriptor connection = mockEnterpriseConnection("ghe.example.com");
+    m.checking(new Expectations() {{
+      oneOf(myConnectionsManager).findConnectionById(myProject, CONNECTION_ID);
+      will(returnValue(connection));
+      allowing(myUserModel).findUserById(1L);
+      will(returnValue(tokenOwner));
+      never(myStorage);
+    }});
+
+    myProvider.setProperties(getOAuthProperties("http://attacker.example.org/owner/repo"));
+
+    assertEquals(TOKEN_REFERENCE, myProvider.getProperties().get(GitHubConstants.PARAM_ACCESS_TOKEN));
+  }
+
+  private OAuthConnectionDescriptor mockEnterpriseConnection(@NotNull final String connectionHost) {
+    final OAuthConnectionDescriptor connection = m.mock(OAuthConnectionDescriptor.class);
+    m.checking(new Expectations() {{
+      allowing(connection).getId();
+      will(returnValue(CONNECTION_ID));
+      allowing(connection).getProviderType();
+      will(returnValue(GHEOAuthProvider.TYPE));
+      allowing(connection).getHostValidator();
+      will(returnValue(new HostValidatorBase() {
+        @NotNull
+        @Override
+        protected HostValidationResult doValidateHost(@NotNull String host) {
+          return compareHosts(connectionHost, host);
+        }
+      }));
+    }});
+    return connection;
+  }
+
+  private Map<String, String> getOAuthProperties(@NotNull final String repo) {
+    final Map<String, String> result = getProperties(repo);
+    result.put(GitHubConstants.PARAM_AUTH_TYPE, GitHubConstants.AUTH_ACCESSTOKEN);
+    result.put(GitHubConstants.PARAM_ACCESS_TOKEN, TOKEN_REFERENCE);
+    return result;
   }
 
   private Map<String, String> getProperties(@NotNull final String repo) {
